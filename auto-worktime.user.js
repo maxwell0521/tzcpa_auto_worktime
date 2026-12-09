@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         tzcpa_auto_worktime
 // @namespace    tzcpa.worktime
-// @version      1.7.0
+// @version      1.7.1
 // @author       completely by GPT 6.1 Terra Max
 // @license      MIT
 // @description  auto_fill worktime for tzcpa.com, support project and weekday plan, remember city and project external type, auto fill and submit.
@@ -57,9 +57,10 @@
       .field-row input:focus { border-color: #376de3; outline: 2px solid #d6e3ff; }
       .field-row input:read-only { background: #edf0f4; color: #687485; }
       .city-edit { flex: 0 0 auto; padding: 6px 9px; background: #eaf0ff; color: #2453b9; }
+      .projects, .leave-row { background: #f5f7fb; font-size: 12px; overflow-wrap: anywhere; }
       .projects {
-        max-height: 220px; overflow: auto; margin: 6px 0 10px; padding: 8px;
-        background: #f5f7fb; border-radius: 5px; font-size: 12px; overflow-wrap: anywhere;
+        max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px;
+        border-radius: 5px 5px 0 0;
       }
       .project-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 0; }
       .project-title { flex: 1 1 155px; min-width: 0; overflow-wrap: anywhere; }
@@ -80,11 +81,14 @@
       .project-days input:disabled + span { opacity: .4; cursor: not-allowed; }
       .project-days .select-all { margin-left: auto; }
       .project-days .select-all span { width: 42px; }
-      .leave-row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #dce2eb; }
-      .leave-row .project-days { margin-top: 4px; }
+      .leave-row {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+        padding: 11px 8px; border-top: 1px solid #dce2eb; border-radius: 0 0 5px 5px;
+      }
       .actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
       .city-block { flex: 1; min-width: 0; }
       .city-block label { flex: 0 0 auto; margin: 0; white-space: nowrap; }
+      .city-block .field-row::after { content: ''; flex: 1; min-width: 0; }
       button {
         border: 0; border-radius: 6px; cursor: pointer; font: inherit;
       }
@@ -231,7 +235,7 @@
             if (code !== null && code !== undefined && current === code) matches.push(position + 1);
           });
           if (matches.length === 1) projects.push(matches[0]);
-          else missing.add(code || '原项目 ' + String(index).padStart(2, '0'));
+          else missing.add(code || '原项目（缺少编号）');
         }
         if (projects.length) return rule.leave ? { type: 'work', projects, leave: true } : { type: 'work', projects };
         return rule.leave ? { type: 'leave' } : null;
@@ -347,12 +351,11 @@
           const characters = Array.from(name || '无项目名称');  // 按 Unicode 字符拆分的项目名称。
           const line = document.createElement('div');  // 当前项目在助手中的容器。
           line.className = 'project-row';
-          const title = document.createElement('span');  // 展示项目编号与缩略名称的元素。
+          const title = document.createElement('span');  // 展示项目缩略名称的元素。
           title.className = 'project-title';
           title.title = name || '无项目名称';
-          title.textContent = String(entry.index).padStart(2, '0') + '  ' +
-            (characters.length > 20 ? characters.slice(0, 20).join('') + '…' : characters.join(''));
-          title.setAttribute('aria-label', String(entry.index).padStart(2, '0') + ' ' + (name || '无项目名称'));
+          title.textContent = characters.length > 20 ? characters.slice(0, 20).join('') + '…' : characters.join('');
+          title.setAttribute('aria-label', name || '无项目名称');
           line.appendChild(title);
 
           const selected = projectExternalType(entry, city);  // 项目外勤类型：-1 为无、0 为市内、1 为市外。
@@ -405,7 +408,7 @@
           // 按页面已有表单的可用情况创建周一至周日的星期框。
           const days = document.createElement('div');  // 当前项目的星期选择区域。
           days.className = 'project-days';
-          const cells = weekCells(entry.row, entry.index);  // 当前项目一周七个日期的页面格子。
+          const cells = weekCells(entry.row);  // 当前项目一周七个日期的页面格子。
           const dayControls = cells.map((cell, index) => {  // 当前项目七个星期的控件与可用状态。
             const option = document.createElement('label');  // 当前项目星期框的标签元素。
             const input = document.createElement('input');  // 当前项目的一个星期复选框。
@@ -425,7 +428,7 @@
             return { input, available };
           });
           const all = createAllDaysControl((name || '无项目名称') + ' ', checked =>  // 当前项目的全选框。
-            updateAllDays(dayControls, checked, (day, value) => updateProjectDay(entry, day, value, true), '项目 ' + String(entry.index).padStart(2, '0'))
+            updateAllDays(dayControls, checked, (day, value) => updateProjectDay(entry, day, value, true), name || '无项目名称')
           );
           days.appendChild(all.option);
           line.appendChild(days);
@@ -434,6 +437,7 @@
         });
         // 在 Base地上方创建请假标题与七个星期框。
         const leaveTitle = document.createElement('span');  // 请假区域的标题。
+        leaveTitle.className = 'project-title';
         leaveTitle.textContent = '请假';
         leaveList.appendChild(leaveTitle);
         const leaveDays = document.createElement('div');  // 请假星期框的容器。
@@ -443,7 +447,7 @@
           const input = document.createElement('input');  // 当前请假星期复选框。
           const text = document.createElement('span');  // 当前选择项显示的文字元素。
           const available = entries.some(entry => entry.project.matterType === 0 &&  // 当前星期是否存在可操作的工时表单。
-            weekCells(entry.row, entry.index)[index].querySelectorAll('form.el-form > .fillInput').length === 1);
+            weekCells(entry.row)[index].querySelectorAll('form.el-form > .fillInput').length === 1);
           input.type = 'checkbox';
           input.setAttribute('aria-label', '请假 ' + weekday);
           input.disabled = running || !cityInput.readOnly || !available;
@@ -608,13 +612,14 @@
     }
 
     // 读取项目 row 中周一至周日的七个日期格。
-    function weekCells(row, index) {
+    function weekCells(row) {
       const week = row.querySelector('.weekRight');  // 项目行右侧的一周工时区域。
-      if (!week) throw new Error('项目 ' + String(index).padStart(2, '0') + ' 没有周工时区域。');
+      const name = projectName(row) || '无项目名称';  // 页面中显示的项目名称。
+      if (!week) throw new Error(name + '没有周工时区域。');
       const cells = Array.from(week.children).filter(child =>  // 当前项目一周七个日期的页面格子。
         child.classList.contains('weekTag') || child.classList.contains('weekTag2')
       );
-      if (cells.length !== 7) throw new Error('项目 ' + String(index).padStart(2, '0') + ' 的周工时区域不是 7 天。');
+      if (cells.length !== 7) throw new Error(name + '的周工时区域不是 7 天。');
       return cells;
     }
 
@@ -623,9 +628,9 @@
       const tasks = [];  // 当天实际存在可填写表单的已选项目。
       for (const index of projects) {  // index 是当天已选项目的页面编号。
         const entry = entries[index - 1];  // 当前项目的页面行与项目数据。
-        const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
-        if (!entry) throw new Error(name + '：当前页面没有该项目，请重新点选星期。');
-        const inputs = weekCells(entry.row, index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 该项目当天可填写的表单内容。
+        if (!entry) throw new Error('上次安排中的项目已不在当前页面，请重新点选星期。');
+        const name = (projectName(entry.row) || '无项目名称') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目名称和星期。
+        const inputs = weekCells(entry.row)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 该项目当天可填写的表单内容。
         if (!inputs.length) continue;
         if (inputs.length !== 1) throw new Error(name + '：有多个可填写工时表单。');
         const form = inputs[0].parentElement;  // 当前项目当天的页面表单。
@@ -753,7 +758,7 @@
           showProjects();
           throw new Error('项目列表已变化，请重新选择星期。');
         }
-        const inputs = weekCells(current.row, current.index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
+        const inputs = weekCells(current.row)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
         if (inputs.length !== 1) throw new Error('该日期没有唯一的可填写工时表单。');
         const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
         const model = getFormModel(form);  // 页面表单使用的 Vue 工时数据模型。
@@ -761,7 +766,7 @@
         const rule = schedule[day - 1];  // 某一天的安排，可以是项目、请假或空。
         const projects = rule && rule.type === 'work' ? [...rule.projects] : [];  // 当前星期已选的项目编号。
         const hasLeave = !!rule && (rule.type === 'leave' || !!rule.leave);  // 当前星期是否同时选择请假。
-        const name = String(current.index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
+        const name = (projectName(current.row) || '无项目名称') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目名称和星期。
         if (checked) {
           if (!projects.includes(current.index)) projects.push(current.index);
         } else {
@@ -818,9 +823,9 @@
         const leaveOnlyTasks = [];  // 没有项目时，需要把外勤设为无的当天表单。
         if (checked && !projects.length) {
           for (const entry of entries) {  // entry 是当前页面项目及其行信息。
-            const inputs = weekCells(entry.row, entry.index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
+            const inputs = weekCells(entry.row)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
             if (!inputs.length) continue;
-            if (inputs.length !== 1) throw new Error(String(entry.index).padStart(2, '0') + '：有多个可填写工时表单。');
+            if (inputs.length !== 1) throw new Error((projectName(entry.row) || '无项目名称') + '：有多个可填写工时表单。');
             const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
             const model = getFormModel(form);  // 页面表单使用的 Vue 工时数据模型。
             if (model.matterType === 0) leaveOnlyTasks.push({ entry, form, model, day });
@@ -878,7 +883,7 @@
       const cellCache = new Map();  // 按项目编号缓存每一周的七个日期格。
       // 获取指定项目的一周日期格，并在本次填写中复用。
       function cellsFor(index) {
-        if (!cellCache.has(index)) cellCache.set(index, weekCells(rows[index - 1], index));
+        if (!cellCache.has(index)) cellCache.set(index, weekCells(rows[index - 1]));
         return cellCache.get(index);
       }
       // 按星期收集项目表单和请假表单，记录页面中无法处理的项目。
@@ -888,7 +893,7 @@
         if (rule.type === 'leave') {
           rows.forEach((row, rowIndex) => {
             const index = rowIndex + 1;  // 当前项目在页面中的编号或数组位置。
-            const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
+            const name = (projectName(row) || '无项目名称') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目名称和星期。
             const cells = cellsFor(index);  // 当前项目一周七个日期的页面格子。
             const inputs = cells[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
             if (!inputs.length) return;
