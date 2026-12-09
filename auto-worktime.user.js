@@ -1,7 +1,9 @@
 // ==UserScript==
-// @name         工时填报助手
+// @name         tzcpa_auto_worktime
 // @namespace    tzcpa.worktime
 // @version      1.4.0
+// @author       completely by GPT 6.1 Terra Max
+// @license      MIT
 // @description  按项目和星期填写工时，并使用页面原有按钮提交。
 // @match        https://time.tzcpa.com/*
 // @noframes
