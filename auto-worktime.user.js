@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         tzcpa_auto_worktime
 // @namespace    tzcpa.worktime
-// @version      1.4.0
+// @version      1.5.0
 // @author       completely by GPT 6.1 Terra Max
 // @license      MIT
 // @description  auto_fill worktime for tzcpa.com, support project and weekday plan, remember city and project external type, auto fill and submit.
@@ -15,20 +15,22 @@
 (function () {
   'use strict';
 
+  // 创建工时助手，恢复本地配置并注册页面事件。
   function mountAssistant() {
-    let disposed = false;
+    let disposed = false;  // 当前助手是否已因离开工时页而卸载。
 
+    // 检查助手是否仍在工时页，离开后停止继续操作。
     function assertMounted() {
       if (disposed) throw new Error('已离开工时填报页面。');
     }
 
-    const STORAGE_PREFIX = 'tzcpa-worktime-helper.';
-    const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    const HOURS = '8';
+    const STORAGE_PREFIX = 'tzcpa-worktime-helper.';  // 本地存储键的统一前缀。
+    const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];  // 星期编号 1～7 对应的中文名称。
+    const HOURS = '8';  // 选择市内或市外时填写的外勤工时。
 
-    const host = document.createElement('div');
+    const host = document.createElement('div');  // 承载助手界面的宿主元素。
     host.id = 'tzcpa-worktime-helper';
-    const shadow = host.attachShadow({ mode: 'open' });
+    const shadow = host.attachShadow({ mode: 'open' });  // 隔离助手样式与页面样式的 Shadow DOM。
     shadow.innerHTML = `
     <style>
       :host { all: initial; }
@@ -53,6 +55,10 @@
         color: #202631; font: inherit;
       }
       .field-row input:focus { border-color: #376de3; outline: 2px solid #d6e3ff; }
+      .field-row input:read-only { background: #edf0f4; color: #687485; }
+      .city-edit { flex: 0 0 auto; padding: 6px 9px; background: #eaf0ff; color: #2453b9; }
+      .field-heading { display: flex; align-items: center; gap: 7px; margin: 10px 0 4px; }
+      .field-heading label { margin: 0; }
       .help {
         position: relative; flex: 0 0 20px; width: 20px; height: 20px; padding: 0;
         border: 1px solid #9aa8bb; border-radius: 50%; background: #fff;
@@ -66,7 +72,7 @@
       }
       .help:hover .tooltip, .help:focus-visible .tooltip { display: block; }
       .projects {
-        max-height: 160px; overflow: auto; margin: 6px 0 10px; padding: 8px;
+        max-height: 220px; overflow: auto; margin: 6px 0 10px; padding: 8px;
         background: #f5f7fb; border-radius: 5px; font-size: 12px; overflow-wrap: anywhere;
       }
       .project-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 0; }
@@ -74,12 +80,27 @@
       .project-options { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; white-space: nowrap; }
       .project-options label { display: inline-flex; align-items: center; gap: 3px; margin: 0; font-weight: normal; }
       .project-options input { width: 13px; height: 13px; margin: 0; accent-color: #315fd4; }
-      .actions { display: flex; gap: 6px; margin-top: 14px; }
+      .project-days { display: flex; flex: 0 0 100%; gap: 5px; }
+      .project-days label { position: relative; margin: 0; font-weight: normal; }
+      .project-days input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+      .project-days span {
+        display: block; width: 27px; height: 25px; border: 1px solid #c8d1df;
+        border-radius: 4px; background: #fff; color: #52647a; line-height: 23px;
+        text-align: center; cursor: pointer;
+      }
+      .project-days input:checked + span { border-color: #315fd4; background: #315fd4; color: #fff; }
+      .project-days input:focus-visible + span { outline: 2px solid #8eacfa; outline-offset: 2px; }
+      .project-days input:disabled + span { opacity: .4; cursor: not-allowed; }
+      .leave-row { margin-top: 10px; padding-top: 8px; border-top: 1px solid #dce2eb; }
+      .leave-row .project-days { margin-top: 4px; }
+      .actions { display: flex; align-items: flex-end; gap: 8px; margin-top: 14px; }
+      .city-block { flex: 1; min-width: 0; }
+      .city-block label { margin: 0 0 4px; }
       button {
         border: 0; border-radius: 6px; cursor: pointer; font: inherit;
       }
-      .actions button { flex: 1; padding: 7px 4px; background: #eaf0ff; color: #2453b9; }
-      .actions .primary, .toggle { background: #315fd4; color: white; }
+      .actions > button { flex: 0 0 auto; height: 34px; padding: 6px 12px; background: #315fd4; color: white; }
+      .toggle { background: #315fd4; color: white; }
       button:disabled { cursor: wait; opacity: .55; }
       .status { min-height: 20px; margin-top: 9px; color: #49566a; white-space: pre-wrap; overflow-wrap: anywhere; }
       .status.error { color: #b42318; }
@@ -88,60 +109,68 @@
     <div class="container">
       <section class="panel" hidden aria-label="工时填报助手">
         <h2>工时填报助手</h2>
-        <label for="base-city">Base 城市</label>
-        <div class="field-row">
-          <input id="base-city" type="text" placeholder="例如：深圳" autocomplete="off">
-          <button type="button" class="help" aria-label="Base 城市说明" aria-describedby="city-tip">?
-            <span class="tooltip" id="city-tip" role="tooltip">首次使用默认深圳。项目名称包含 Base 城市时为市内，否则为市外；项目的手动选择会记住。修改 Base 城市后所有项目按新城市重新判断。提交成功后记住城市。</span>
-          </button>
-        </div>
-
-        <label for="project-plan">项目与星期</label>
-        <div class="field-row">
-          <input id="project-plan" type="text" placeholder="例如：01-135 02-24 00-1" autocomplete="off">
+        <div class="field-heading">
+          <label>项目与星期</label>
           <button type="button" class="help" aria-label="项目与星期说明" aria-describedby="plan-tip">?
-            <span class="tooltip" id="plan-tip" role="tooltip">项目按页面顺序编号，1～7 对应周一至周日。01-135 表示第一个项目的周一、三、五；00-1 表示周一请假。多个安排用空格分隔，输入后点击“填写”。只修改指定星期；首次单项目的其他可填日按城市选择外勤，工时数使用系统默认值。</span>
+            <span class="tooltip" id="plan-tip" role="tooltip">点选项目或请假下方的 1～7，对应周一至周日。选择后立即更新并记住；不可填写的日期不能选择。工时数使用系统默认值。</span>
           </button>
         </div>
         <div class="projects" aria-label="当前项目顺序"></div>
 
         <div class="actions">
-          <button type="button" data-action="fill">填写</button>
-          <button type="button" data-action="submit">提交</button>
-          <button type="button" class="primary" data-action="fill-submit">一键填写提交</button>
+          <div class="city-block">
+            <label for="base-city">Base 城市</label>
+            <div class="field-row">
+              <input id="base-city" type="text" placeholder="例如：深圳" autocomplete="off" readonly>
+              <button type="button" class="city-edit">修改</button>
+              <button type="button" class="help" aria-label="Base 城市说明" aria-describedby="city-tip">?
+                <span class="tooltip" id="city-tip" role="tooltip">首次使用默认深圳。点击“修改”后编辑，点击“完成”应用。项目名称包含 Base 城市时为市内，否则为市外；项目的手动选择会记住。修改城市后所有项目重新判断。提交成功后记住城市。</span>
+              </button>
+            </div>
+          </div>
+          <button type="button" class="submit-button">提交</button>
         </div>
         <div class="status" role="status" aria-live="polite"></div>
+        <div class="leave-row" aria-label="请假星期"></div>
       </section>
       <button type="button" class="toggle" aria-expanded="false">工时助手</button>
     </div>`;
     document.body.appendChild(host);
 
-    const panel = shadow.querySelector('.panel');
-    const toggle = shadow.querySelector('.toggle');
-    const cityInput = shadow.querySelector('#base-city');
-    const planInput = shadow.querySelector('#project-plan');
-    const projectList = shadow.querySelector('.projects');
-    const status = shadow.querySelector('.status');
-    const actionButtons = Array.from(shadow.querySelectorAll('.actions button'));
-    const submissionKey = STORAGE_PREFIX + 'last-submission';
-    const storedSubmission = localStorage.getItem(submissionKey);
-    let savedSubmission = storedSubmission ? JSON.parse(storedSubmission) : null;
-    let savedCity = savedSubmission ? savedSubmission.city : localStorage.getItem(STORAGE_PREFIX + 'city') || '深圳';
-    const projectChoicesKey = STORAGE_PREFIX + 'project-external-types';
-    const storedProjectChoices = localStorage.getItem(projectChoicesKey);
-    const projectChoiceState = storedProjectChoices
+    const panel = shadow.querySelector('.panel');  // 悬浮助手的展开面板。
+    const toggle = shadow.querySelector('.toggle');  // 控制面板展开与收起的悬浮按钮。
+    const cityInput = shadow.querySelector('#base-city');  // 显示和编辑 Base 城市的输入框。
+    const cityEdit = shadow.querySelector('.city-edit');  // 解锁或锁定 Base 城市输入框的按钮。
+    const projectList = shadow.querySelector('.projects');  // 展示当前项目及其星期框的区域。
+    const leaveList = shadow.querySelector('.leave-row');  // 面板最下方展示请假星期框的区域。
+    const status = shadow.querySelector('.status');  // 向用户展示进度和错误的区域。
+    const submitButton = shadow.querySelector('.submit-button');  // 触发工时页面提交的助手按钮。
+    const submissionKey = STORAGE_PREFIX + 'last-submission';  // 提交成功后的城市和安排所使用的存储键。
+    const scheduleKey = STORAGE_PREFIX + 'last-schedule';  // 即时保存项目与请假安排所使用的存储键。
+    const storedSubmission = localStorage.getItem(submissionKey);  // 本地保存的上次成功提交记录的原始字符串。
+    let savedSubmission = storedSubmission ? JSON.parse(storedSubmission) : null;  // 解析后的上次成功提交记录。
+    const storedSchedule = localStorage.getItem(scheduleKey);  // 本地即时保存的安排的原始字符串。
+    const storedScheduleData = storedSchedule ? JSON.parse(storedSchedule) : null;  // 解析后的即时安排及其项目顺序。
+    let savedSchedule = storedScheduleData ? (Array.isArray(storedScheduleData) ? storedScheduleData : storedScheduleData.schedule) : savedSubmission && savedSubmission.schedule;  // 上次保存的七天项目和请假安排。
+    let scheduleProjectCodes = storedScheduleData && !Array.isArray(storedScheduleData) ? storedScheduleData.projectCodes : null;  // 保存安排时各行对应的项目编号。
+    let scheduleWarning = '';  // 上次安排中无法匹配当前项目时显示的提示。
+    let savedCity = savedSubmission ? savedSubmission.city : localStorage.getItem(STORAGE_PREFIX + 'city') || '深圳';  // 上次成功提交的 Base 城市，首次默认为深圳。
+    const projectChoicesKey = STORAGE_PREFIX + 'project-external-types';  // 项目手动市内市外选择所使用的存储键。
+    const storedProjectChoices = localStorage.getItem(projectChoicesKey);  // 本地保存的项目外勤选择的原始字符串。
+    const projectChoiceState = storedProjectChoices  // 已保存的 Base 城市及各项目手动选择。
       ? JSON.parse(storedProjectChoices)
       : { city: savedCity, choices: [] };
-    let projectChoiceCity = projectChoiceState.city;
-    let projectChoices = new Map(projectChoiceState.choices);
+    let projectChoiceCity = projectChoiceState.city;  // 当前项目手动选择所属的 Base 城市。
+    let projectChoices = new Map(projectChoiceState.choices);  // 按项目编号记录手动市内市外选择的映射。
     localStorage.removeItem(STORAGE_PREFIX + 'plan');
-    const applied = new Map();
-    const messageHooks = new Map();
-    const pendingSubmissions = new WeakMap();
-    let activeSchedule = null;
-    let autoObserver;
-    let running = false;
+    const applied = new Map();  // 记录脚本修改过的表单及修改前后的外勤字段。
+    const messageHooks = new Map();  // 记录已监听提交结果的页面组件和原消息方法。
+    const pendingSubmissions = new WeakMap();  // 按页面组件暂存等待提交结果的安排。
+    let activeSchedule = null;  // 当前页面正在使用的七天安排。
+    let autoObserver;  // 等待工时页面加载完成的 DOM 观察器。
+    let running = false;  // 是否正在执行填写、提交或单项更新。
 
+    // 向用户展示 message；isError 为真时显示错误样式。
     function showStatus(message, isError = false) {
       status.textContent = message;
       status.classList.toggle('error', isError);
@@ -149,37 +178,42 @@
 
     cityInput.value = savedCity;
 
+    // 获取当前可见的工时周视图。
     function getWeekCard() {
       assertMounted();
-      const card = document.querySelector('.workHour .weekCard');
+      const card = document.querySelector('.workHour .weekCard');  // 当前工时周视图的页面元素。
       if (!card || card.getClientRects().length === 0) {
         throw new Error('请先切换到工时填报的周视图。');
       }
       return card;
     }
 
+    // 从周视图 card 中读取页面实际显示的项目行。
     function getProjectRows(card) {
       return Array.from(card.querySelectorAll('.weekBody .role-section > ul.infinite-list > li'));
     }
 
+    // 按页面顺序合并 Vue 项目数据和对应的项目行。
     function getProjectEntries(card) {
-      const rows = getProjectRows(card);
+      const rows = getProjectRows(card);  // 按页面显示顺序排列的项目行。
       if (!rows.length) return [];
-      const component = card.parentElement.__vue__;
+      const component = card.parentElement.__vue__;  // 当前页面元素关联的 Vue 组件。
       if (!component || !Array.isArray(component.partnerProjects) ||
           !Array.isArray(component.reviewerProjects) || !Array.isArray(component.otherProjects)) {
         throw new Error('无法读取页面的项目列表。');
       }
-      const projects = [...component.partnerProjects, ...component.reviewerProjects, ...component.otherProjects];
+      const projects = [...component.partnerProjects, ...component.reviewerProjects, ...component.otherProjects];  // 页面三个角色分组中的全部项目数据。
       if (projects.length !== rows.length) throw new Error('项目列表与页面显示不一致。');
       return rows.map((row, index) => ({ row, project: projects[index], index: index + 1 }));
     }
 
+    // 读取项目行 row 中展示的完整项目名称。
     function projectName(row) {
-      const name = row.querySelector('.itemDiv .projectName');
+      const name = row.querySelector('.itemDiv .projectName');  // 页面中显示项目名称的元素。
       return name ? name.textContent.trim() : '';
     }
 
+    // 读取页面提供的项目编号，用于记忆项目选择。
     function projectCode(project) {
       if (project.matterCode === null || project.matterCode === undefined || project.matterCode === '') {
         throw new Error('页面项目缺少项目编号，无法记忆市内市外。');
@@ -187,6 +221,50 @@
       return String(project.matterCode);
     }
 
+    // 读取页面每一行的项目编号，缺少编号时保留空值。
+    function projectOrder(entries) {
+      return entries.map(entry => {
+        const code = entry.project.matterCode;  // 页面项目数据中的原始项目编号。
+        return code === null || code === undefined || code === '' ? null : String(code);
+      });
+    }
+
+    // 项目顺序变化时按真实项目编号重新对应星期，找不到的项目不填入其他行。
+    function syncScheduleProjects(entries) {
+      const currentCodes = projectOrder(entries);  // 当前页面按显示顺序排列的项目编号。
+      if (!scheduleProjectCodes) {
+        scheduleProjectCodes = currentCodes;
+        return;
+      }
+      if (currentCodes.length === scheduleProjectCodes.length &&
+          currentCodes.every((code, index) => code === scheduleProjectCodes[index])) return;
+
+      const oldCodes = scheduleProjectCodes;  // 安排保存或上次渲染时的项目顺序。
+      const missing = new Set();  // 当前页面找不到或无法唯一确定的项目编号。
+      const remap = schedule => schedule && schedule.map(rule => {  // 按当前项目顺序转换一份七天安排。
+        if (!rule || rule.type === 'leave') return rule;
+        const projects = [];  // 按当前页面顺序重新定位后的项目编号。
+        for (const index of rule.projects) {  // index 是原安排中的项目行编号。
+          const code = oldCodes[index - 1];  // 原项目行对应的真实项目编号。
+          const matches = [];  // 当前页面中该项目编号对应的行位置。
+          currentCodes.forEach((current, position) => {
+            if (code !== null && code !== undefined && current === code) matches.push(position + 1);
+          });
+          if (matches.length === 1) projects.push(matches[0]);
+          else missing.add(code || '原项目 ' + String(index).padStart(2, '0'));
+        }
+        return projects.length ? { type: 'work', projects } : null;
+      });
+      activeSchedule = remap(activeSchedule);
+      savedSchedule = remap(savedSchedule);
+      scheduleProjectCodes = currentCodes;
+      if (missing.size) {
+        scheduleWarning = '上次安排中的项目 ' + [...missing].join('、') + ' 在当前页面不存在或无法唯一匹配，已跳过，请重新点选星期。';
+        showStatus(scheduleWarning, true);
+      }
+    }
+
+    // Base 城市变化时清除所有项目旧的手动外勤选择。
     function syncProjectCity(city) {
       if (projectChoiceCity === city) return false;
       localStorage.setItem(projectChoicesKey, JSON.stringify({ city, choices: [] }));
@@ -195,49 +273,69 @@
       return true;
     }
 
+    // 立即保存 project 的手动市内或市外选择 value。
     function saveProjectChoice(project, value) {
-      const choices = new Map(projectChoices);
+      const choices = new Map(projectChoices);  // 项目手动外勤选择的映射副本。
       choices.set(projectCode(project), value);
       localStorage.setItem(projectChoicesKey, JSON.stringify({ city: projectChoiceCity, choices: [...choices] }));
       projectChoices = choices;
     }
 
+    // 优先使用项目手动选择，否则按项目名称与 city 判断外勤类型。
     function projectExternalType(entry, city) {
-      const name = projectName(entry.row);
+      const name = projectName(entry.row);  // 页面中显示的完整项目名称。
       if (entry.project.matterType !== 0 || !name) return -1;
-      const code = projectCode(entry.project);
+      const code = projectCode(entry.project);  // 页面提供的项目编号，用于识别项目。
       if (projectChoices.has(code)) return projectChoices.get(code);
       return name.includes(city) ? 0 : 1;
     }
 
-    let projectControls = [];
+    let projectControls = [];  // 项目行中的市内市外和星期控件。
+    let leaveControls = [];  // 请假行中七个星期控件。
 
+    // 根据当前安排和外勤类型同步项目框、请假框与禁用状态。
     function refreshProjectControls() {
-      const city = cityInput.value.trim() || '深圳';
-      for (const control of projectControls) {
-        const selected = projectExternalType(control.entry, city);
-        control.inside.checked = selected === 0;
-        control.outside.checked = selected === 1;
+      const city = cityInput.value.trim() || '深圳';  // 本次使用的 Base 城市，空值按深圳处理。
+      const schedule = activeSchedule || savedSchedule;  // 当前七天的项目与请假安排。
+      for (const control of projectControls) {  // control 是当前项目的控件集合。
+        const selected = projectExternalType(control.entry, city);  // 项目外勤类型：-1 为无、0 为市内、1 为市外。
+        if (control.inside) control.inside.checked = selected === 0;
+        if (control.outside) control.outside.checked = selected === 1;
+        control.days.forEach((day, index) => {
+          const rule = schedule && schedule[index];  // 某一天的安排，可以是项目、请假或空。
+          day.input.checked = !!rule && rule.type === 'work' && rule.projects.includes(control.entry.index);
+          day.input.disabled = running || !cityInput.readOnly || !day.available;
+        });
       }
+      leaveControls.forEach((day, index) => {
+        const rule = schedule && schedule[index];  // 某一天的安排，可以是项目、请假或空。
+        day.input.checked = !!rule && rule.type === 'leave';
+        day.input.disabled = running || !cityInput.readOnly || !day.available;
+      });
     }
 
+    // 按页面实际项目生成项目名称、市内市外、星期和请假控件。
     function showProjects() {
       projectList.replaceChildren();
+      leaveList.replaceChildren();
       projectControls = [];
+      leaveControls = [];
       try {
-        const entries = getProjectEntries(getWeekCard());
+        const entries = getProjectEntries(getWeekCard());  // 页面项目行、项目数据及显示编号组成的列表。
         if (!entries.length) {
           projectList.textContent = '当前周没有项目或事项。';
           return;
         }
-        const city = cityInput.value.trim() || '深圳';
-        syncProjectCity(city);
+        const city = cityInput.value.trim() || '深圳';  // 本次使用的 Base 城市，空值按深圳处理。
+        syncScheduleProjects(entries);
+        if (cityInput.readOnly) syncProjectCity(city);
+        // 为每一行建立缩略项目名，并保留悬浮可见的完整名称。
         entries.forEach(entry => {
-          const name = projectName(entry.row);
-          const characters = Array.from(name || '无项目名称');
-          const line = document.createElement('div');
+          const name = projectName(entry.row);  // 当前项目的完整名称。
+          const characters = Array.from(name || '无项目名称');  // 按 Unicode 字符拆分的项目名称。
+          const line = document.createElement('div');  // 当前项目在助手中的容器。
           line.className = 'project-row';
-          const title = document.createElement('span');
+          const title = document.createElement('span');  // 展示项目编号与缩略名称的元素。
           title.className = 'project-title';
           title.title = name || '无项目名称';
           title.textContent = String(entry.index).padStart(2, '0') + '  ' +
@@ -245,33 +343,34 @@
           title.setAttribute('aria-label', String(entry.index).padStart(2, '0') + ' ' + (name || '无项目名称'));
           line.appendChild(title);
 
-          const selected = projectExternalType(entry, city);
-          const options = document.createElement('div');
+          const selected = projectExternalType(entry, city);  // 项目外勤类型：-1 为无、0 为市内、1 为市外。
+          const options = document.createElement('div');  // 当前项目的市内市外选择区域。
           options.className = 'project-options';
+          const inputs = [];  // 当前项目的市内与市外单选框。
           if (selected === -1) {
             options.textContent = '无';
           } else {
-            const inputs = [];
-            for (const [label, value] of [['市内', 0], ['市外', 1]]) {
-              const option = document.createElement('label');
-              const input = document.createElement('input');
+            for (const [label, value] of [['市内', 0], ['市外', 1]]) {  // label 是选项文字，value 是页面使用的外勤类型值。
+              const option = document.createElement('label');  // 当前外勤选项的标签元素。
+              const input = document.createElement('input');  // 当前市内或市外单选框。
               input.type = 'radio';
               input.name = 'project-' + entry.index;
               input.value = String(value);
               input.checked = selected === value;
-              input.disabled = running;
+              input.disabled = running || !cityInput.readOnly;
+              // 用户选择市内或市外后，保存选择并立即更新已安排的日期。
               input.addEventListener('change', () => {
                 if (!input.checked) return;
                 try {
-                  const code = projectCode(entry.project);
-                  const current = getProjectEntries(getWeekCard()).find(candidate =>
+                  const code = projectCode(entry.project);  // 页面提供的项目编号，用于识别项目。
+                  const current = getProjectEntries(getWeekCard()).find(candidate =>  // 按真实项目编号重新定位到的当前页面项目。
                     candidate.project.matterType === 0 && String(candidate.project.matterCode) === code
                   );
                   if (!current) {
                     showProjects();
                     throw new Error('项目列表已变化，请重新选择。');
                   }
-                  const cityChanged = syncProjectCity(cityInput.value.trim() || '深圳');
+                  const cityChanged = syncProjectCity(cityInput.value.trim() || '深圳');  // 当前 Base 城市是否发生变化。
                   saveProjectChoice(current.project, value);
                   if (current.index !== entry.index || current.row !== entry.row) showProjects();
                   else refreshProjectControls();
@@ -282,99 +381,116 @@
                 }
               });
               option.appendChild(input);
-              const text = document.createElement('span');
+              const text = document.createElement('span');  // 当前选择项显示的文字元素。
               text.textContent = label;
               option.appendChild(text);
               options.appendChild(option);
               inputs.push(input);
             }
-            projectControls.push({ entry, inside: inputs[0], outside: inputs[1] });
           }
           line.appendChild(options);
+
+          // 按页面已有表单的可用情况创建周一至周日的星期框。
+          const days = document.createElement('div');  // 当前项目的星期选择区域。
+          days.className = 'project-days';
+          const cells = weekCells(entry.row, entry.index);  // 当前项目一周七个日期的页面格子。
+          const dayControls = cells.map((cell, index) => {  // 当前项目七个星期的控件与可用状态。
+            const option = document.createElement('label');  // 当前项目星期框的标签元素。
+            const input = document.createElement('input');  // 当前项目的一个星期复选框。
+            const text = document.createElement('span');  // 当前选择项显示的文字元素。
+            const available = selected !== -1 && cell.querySelectorAll('form.el-form > .fillInput').length === 1;  // 当前星期是否存在可操作的工时表单。
+            input.type = 'checkbox';
+            input.setAttribute('aria-label', (name || '无项目名称') + ' ' + WEEKDAYS[index]);
+            input.disabled = running || !cityInput.readOnly || !available;
+            input.addEventListener('change', () => {
+              cancelAutoFill();
+              updateProjectDay(entry, index + 1, input.checked);
+            });
+            text.textContent = String(index + 1);
+            option.appendChild(input);
+            option.appendChild(text);
+            days.appendChild(option);
+            return { input, available };
+          });
+          line.appendChild(days);
+          projectControls.push({ entry, inside: inputs[0], outside: inputs[1], days: dayControls });
           projectList.appendChild(line);
         });
+        // 在所有操作按钮之后创建请假标题与七个星期框。
+        const leaveTitle = document.createElement('span');  // 面板底部请假区域的标题。
+        leaveTitle.textContent = '请假';
+        leaveList.appendChild(leaveTitle);
+        const leaveDays = document.createElement('div');  // 面板底部请假星期框的容器。
+        leaveDays.className = 'project-days';
+        leaveControls = WEEKDAYS.map((weekday, index) => {
+          const option = document.createElement('label');  // 当前请假星期框的标签元素。
+          const input = document.createElement('input');  // 当前请假星期复选框。
+          const text = document.createElement('span');  // 当前选择项显示的文字元素。
+          const available = entries.some(entry => entry.project.matterType === 0 &&  // 当前星期是否存在可操作的工时表单。
+            weekCells(entry.row, entry.index)[index].querySelectorAll('form.el-form > .fillInput').length === 1);
+          input.type = 'checkbox';
+          input.setAttribute('aria-label', '请假 ' + weekday);
+          input.disabled = running || !cityInput.readOnly || !available;
+          input.addEventListener('change', () => {
+            cancelAutoFill();
+            updateLeaveDay(index + 1, input.checked);
+          });
+          text.textContent = String(index + 1);
+          option.appendChild(input);
+          option.appendChild(text);
+          leaveDays.appendChild(option);
+          return { input, available };
+        });
+        leaveList.appendChild(leaveDays);
+        refreshProjectControls();
       } catch (error) {
         projectList.textContent = error.message;
       }
     }
 
+    // 展开面板时重新读取当前页面项目；再次点击时收起面板。
     toggle.addEventListener('click', () => {
       panel.hidden = !panel.hidden;
       toggle.setAttribute('aria-expanded', String(!panel.hidden));
       if (!panel.hidden) showProjects();
     });
 
-    function parsePlan(value) {
-      const text = value.trim();
-      if (!/^\d{2}-[1-7]+(?:\s+\d{2}-[1-7]+)*$/.test(text)) {
-        throw new Error('项目与星期格式不正确，请按 01-135 02-24 00-1 填写。');
-      }
-      const plan = new Map();
-      const leave = new Set();
-      for (const part of text.split(/\s+/)) {
-        const [number, days] = part.trim().split('-');
-        const index = Number(number);
-        if (index === 0) {
-          for (const day of days) leave.add(Number(day));
-          continue;
-        }
-        if (!plan.has(index)) plan.set(index, new Set());
-        for (const day of days) plan.get(index).add(Number(day));
-      }
-      return { plan, leave };
-    }
-
+    // 复制七天安排，避免后续修改影响已保存的数据。
     function cloneSchedule(schedule) {
       return schedule.map(day => day && (day.type === 'leave'
         ? { type: 'leave' }
         : { type: 'work', projects: [...day.projects] }));
     }
 
-    function buildSchedule(rows, text) {
-      const { plan, leave } = text ? parsePlan(text) : { plan: new Map(), leave: new Set() };
-      const invalidNumbers = Array.from(plan.keys()).filter(index => index > rows.length);
-      if (invalidNumbers.length) {
-        throw new Error('当前页面没有以下项目编号：' + invalidNumbers.map(index => String(index).padStart(2, '0')).join('、'));
-      }
-
-      const previous = activeSchedule || (savedSubmission && savedSubmission.schedule);
-      let schedule;
-      if (previous) {
-        schedule = cloneSchedule(previous);
-      } else if (rows.length === 1) {
-        schedule = Array.from({ length: 7 }, () => ({ type: 'work', projects: [1] }));
-      } else if (plan.size) {
-        schedule = Array(7).fill(null);
-      } else {
-        throw new Error('当前页面有多个项目，请填写项目与星期，例如：01-135 02-24。');
-      }
-
-      const changes = new Map();
-      for (const [index, days] of plan) {
-        for (const day of days) {
-          if (!changes.has(day)) changes.set(day, []);
-          changes.get(day).push(index);
-        }
-      }
-      for (const day of leave) changes.set(day, null);
-      for (const [day, projects] of changes) {
-        schedule[day - 1] = projects === null ? { type: 'leave' } : { type: 'work', projects };
-      }
-
-      const allDays = new Set([1, 2, 3, 4, 5, 6, 7]);
-      return {
-        schedule,
-        affectedDays: activeSchedule && text ? new Set(changes.keys()) : allDays,
-        explicitDays: new Set(changes.keys()),
-      };
+    // 立即保存七天安排及项目编号顺序，供下次按项目恢复。
+    function saveSchedule(schedule, codes = scheduleProjectCodes) {
+      const copy = cloneSchedule(schedule);  // 保存前复制的七天安排。
+      localStorage.setItem(scheduleKey, JSON.stringify({ schedule: copy, projectCodes: codes }));
+      savedSchedule = copy;
+      scheduleProjectCodes = codes;
+      scheduleWarning = '';
     }
 
+    // 恢复已有安排；首次且仅有一个项目时安排该项目的整周。
+    function buildSchedule(rows) {
+      const previous = activeSchedule || savedSchedule;  // 当前已填写或本地已保存的安排。
+      if (previous) {
+        return cloneSchedule(previous);
+      }
+      if (rows.length === 1) {
+        return Array.from({ length: 7 }, () => ({ type: 'work', projects: [1] }));
+      }
+      throw new Error('当前页面有多个项目，请点选项目下方的星期。');
+    }
+
+    // 等待 read 返回有效结果；超时显示 description。
     function waitFor(read, description) {
       return new Promise((resolve, reject) => {
-        const deadline = Date.now() + 2000;
+        const deadline = Date.now() + 2000;  // 等待页面更新的截止时间。
+        // 重复检查页面更新结果，直到成功、超时或助手卸载。
         function check() {
           if (disposed) return reject(new Error('已离开工时填报页面。'));
-          const value = read();
+          const value = read();  // 本次读取页面得到的检查结果。
           if (value) return resolve(value);
           if (Date.now() >= deadline) return reject(new Error(description));
           setTimeout(check, 25);
@@ -383,30 +499,32 @@
       });
     }
 
+    // 读取页面 form 对应的 Vue 工时数据模型。
     function getFormModel(form) {
-      const formComponent = form.__vue__;
+      const formComponent = form.__vue__;  // 页面工时表单关联的 Vue 组件。
       if (!formComponent || !formComponent.model || typeof formComponent.model.matterType !== 'number') {
         throw new Error('无法读取页面的工时表单。');
       }
       return formComponent.model;
     }
 
+    // 通过页面下拉选项将 form 的外勤类型设为 label 和 value。
     async function selectExternalType(form, model, label, value) {
       assertMounted();
-      const select = form.querySelector('.fillInput .el-select');
-      const selectInput = select && select.querySelector('input.el-input__inner');
-      const component = select && select.__vue__;
+      const select = form.querySelector('.fillInput .el-select');  // 页面表单中的外勤类型下拉框。
+      const selectInput = select && select.querySelector('input.el-input__inner');  // 页面外勤类型下拉框的输入元素。
+      const component = select && select.__vue__;  // 当前页面元素关联的 Vue 组件。
       if (!selectInput || !component || !component.$refs.popper) {
         throw new Error('找不到页面的外勤类型选择框。');
       }
-      const isSelected = () => value === -1
+      const isSelected = () => value === -1  // 检查页面模型是否已选中目标外勤类型的函数。
         ? model.externalWorkType === -1 || model.externalWorkType == null
         : model.externalWorkType === value;
       if (isSelected()) return;
       if (selectInput.disabled) throw new Error('页面的外勤类型选择框不可用。');
 
-      const dropdown = component.$refs.popper.$el;
-      const option = Array.from(dropdown.querySelectorAll('.el-select-dropdown__item'))
+      const dropdown = component.$refs.popper.$el;  // 页面外勤类型下拉选项所在的元素。
+      const option = Array.from(dropdown.querySelectorAll('.el-select-dropdown__item'))  // 与目标外勤类型文字匹配的下拉选项。
         .find(item => item.textContent.trim() === label);
       if (!option || option.classList.contains('is-disabled')) {
         throw new Error('找不到可选的外勤类型：' + label + '。');
@@ -416,6 +534,7 @@
       await waitFor(isSelected, '选择外勤类型失败：' + label + '。');
     }
 
+    // 通过页面输入事件把外勤工时设为 8，并等待模型更新。
     async function writeExternalHours(input, model) {
       assertMounted();
       if (!input || input.disabled || input.readOnly) {
@@ -431,28 +550,30 @@
       );
     }
 
+    // 按项目和 Base 城市填写 task 的外勤类型与外勤工时。
     async function fillTask(task, city) {
       assertMounted();
-      const { form, entry } = task;
-      const model = task.model;
+      const { form, entry } = task;  // form 是工时表单，entry 是对应项目数据。
+      const model = task.model;  // 页面表单使用的 Vue 工时数据模型。
 
       if (model.matterType === 0) {
-        const value = projectExternalType(entry, city);
-        const label = value === -1 ? '无' : value === 0 ? '市内' : '市外';
+        const value = projectExternalType(entry, city);  // 当前项目应选择的外勤类型值。
+        const label = value === -1 ? '无' : value === 0 ? '市内' : '市外';  // 外勤类型显示文字。
         await selectExternalType(form, model, label, value);
         assertMounted();
         if (value !== -1) {
-          const hourInputs = () => form.querySelectorAll('.fillInput .el-form-item input.el-input__inner');
-          const externalInput = await waitFor(() => hourInputs()[1], '选择外勤类型后没有出现外勤工时输入框。');
+          const hourInputs = () => form.querySelectorAll('.fillInput .el-form-item input.el-input__inner');  // 读取页面工时和外勤工时输入框的函数。
+          const externalInput = await waitFor(() => hourInputs()[1], '选择外勤类型后没有出现外勤工时输入框。');  // 选择市内或市外后出现的外勤工时输入框。
           await writeExternalHours(externalInput, model);
         }
       }
     }
 
+    // 读取项目 row 中周一至周日的七个日期格。
     function weekCells(row, index) {
-      const week = row.querySelector('.weekRight');
+      const week = row.querySelector('.weekRight');  // 项目行右侧的一周工时区域。
       if (!week) throw new Error('项目 ' + String(index).padStart(2, '0') + ' 没有周工时区域。');
-      const cells = Array.from(week.children).filter(child =>
+      const cells = Array.from(week.children).filter(child =>  // 当前项目一周七个日期的页面格子。
         child.classList.contains('weekTag') || child.classList.contains('weekTag2')
       );
       if (cells.length !== 7) throw new Error('项目 ' + String(index).padStart(2, '0') + ' 的周工时区域不是 7 天。');
@@ -460,8 +581,9 @@
     }
 
     // 记录脚本修改前的值；重新分配时，可还原不再需要脚本填写的日期。
-    const modelFields = ['externalWorkType', 'externalWorkHourCount', 'isExternalWorkHour'];
+    const modelFields = ['externalWorkType', 'externalWorkHourCount', 'isExternalWorkHour'];  // 脚本会修改并记录快照的外勤字段。
 
+    // 记录 model 中外勤字段的当前值及字段是否存在。
     function snapshot(model) {
       return modelFields.map(key => ({
         key,
@@ -470,6 +592,7 @@
       }));
     }
 
+    // 检查 model 的外勤字段是否仍与记录 values 相同。
     function sameSnapshot(model, values) {
       return values.every(item =>
         Object.prototype.hasOwnProperty.call(model, item.key) === item.present &&
@@ -477,13 +600,14 @@
       );
     }
 
+    // 仅在字段未被用户另行修改时，还原不再属于目标安排的脚本填写。
     function restoreRemovedTasks(targetModels, affectedDays) {
-      for (const [model, record] of applied) {
+      for (const [model, record] of applied) {  // model 是页面表单数据，record 是脚本的修改记录。
         if (!affectedDays.has(record.day)) continue;
         if (targetModels.has(model)) continue;
-        const component = record.form.__vue__;
+        const component = record.form.__vue__;  // 当前页面元素关联的 Vue 组件。
         if (record.form.isConnected && component && component.model === model && sameSnapshot(model, record.after)) {
-          for (const item of record.before) {
+          for (const item of record.before) {  // item 是修改前的单个外勤字段记录。
             if (item.present) component.$set(model, item.key, item.value);
             else if (Object.prototype.hasOwnProperty.call(model, item.key)) component.$delete(model, item.key);
           }
@@ -492,8 +616,9 @@
       }
     }
 
+    // 填写一个项目日期，同时记录修改前后的外勤字段。
     async function applyWorkTask(task, city) {
-      let record = applied.get(task.model);
+      let record = applied.get(task.model);  // 某个表单被脚本修改前后的字段记录。
       if (!record || !sameSnapshot(task.model, record.after)) {
         record = { form: task.form, before: snapshot(task.model) };
       }
@@ -507,44 +632,156 @@
       }
     }
 
+    // 即时选中或取消 entry 项目的 day 星期，并在成功后保存安排。
+    async function updateProjectDay(entry, day, checked) {
+      if (running) {
+        refreshProjectControls();
+        return;
+      }
+      setBusy(true);
+      try {
+        const code = projectCode(entry.project);  // 页面提供的项目编号，用于识别项目。
+        const entries = getProjectEntries(getWeekCard());  // 页面项目行、项目数据及显示编号组成的列表。
+        const current = entries.find(candidate =>  // 按真实项目编号重新定位到的当前页面项目。
+          candidate.project.matterType === 0 && String(candidate.project.matterCode) === code
+        );
+        if (!current || current.index !== entry.index || current.row !== entry.row) {
+          showProjects();
+          throw new Error('项目列表已变化，请重新选择星期。');
+        }
+        const inputs = weekCells(current.row, current.index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
+        if (inputs.length !== 1) throw new Error('该日期没有唯一的可填写工时表单。');
+        const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
+        const model = getFormModel(form);  // 页面表单使用的 Vue 工时数据模型。
+        const schedule = cloneSchedule(activeSchedule || savedSchedule || Array(7).fill(null));  // 当前七天的项目与请假安排。
+        const rule = schedule[day - 1];  // 某一天的安排，可以是项目、请假或空。
+        const projects = rule && rule.type === 'work' ? [...rule.projects] : [];  // 当前星期已选的项目编号。
+        const name = String(current.index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
+        showStatus('正在更新 ' + name);
+        if (checked) {
+          await applyWorkTask({ entry: current, form, model, name, day }, cityInput.value.trim() || '深圳');
+          if (!projects.includes(current.index)) projects.push(current.index);
+        } else {
+          await selectExternalType(form, model, '无', -1);
+          applied.delete(model);
+          const index = projects.indexOf(current.index);  // 当前项目编号在已选项目数组中的位置。
+          if (index !== -1) projects.splice(index, 1);
+        }
+        assertMounted();
+        schedule[day - 1] = projects.length ? { type: 'work', projects } : null;
+        activeSchedule = schedule;
+        refreshProjectControls();
+        saveSchedule(schedule);
+        showStatus(name + (checked ? ' 已填写并记住。' : ' 已取消并记住。'));
+      } catch (error) {
+        refreshProjectControls();
+        showStatus('更新星期失败：' + error.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // 即时选中或取消 day 的请假；选中时把当天项目外勤设为无。
+    async function updateLeaveDay(day, checked) {
+      if (running) {
+        refreshProjectControls();
+        return;
+      }
+      setBusy(true);
+      try {
+        const entries = getProjectEntries(getWeekCard());  // 页面项目行、项目数据及显示编号组成的列表。
+        const schedule = cloneSchedule(activeSchedule || savedSchedule || Array(7).fill(null));  // 当前七天的项目与请假安排。
+        if (checked) {
+          const errors = [];  // 执行过程中需要向用户展示的错误列表。
+          const changed = [];  // 已处理表单及其修改前的外勤字段。
+          for (const entry of entries) {  // entry 是当前页面项目及其行信息。
+            const inputs = weekCells(entry.row, entry.index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
+            if (!inputs.length) continue;
+            if (inputs.length !== 1) {
+              errors.push(String(entry.index).padStart(2, '0') + '：有多个可填写工时表单。');
+              continue;
+            }
+            const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
+            try {
+              const model = getFormModel(form);  // 页面表单使用的 Vue 工时数据模型。
+              if (model.matterType !== 0) continue;
+              changed.push({ form, model, before: snapshot(model) });
+              showStatus('正在设置 ' + String(entry.index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1] + ' 的请假外勤');
+              await selectExternalType(form, model, '无', -1);
+            } catch (error) {
+              errors.push(String(entry.index).padStart(2, '0') + '：' + error.message);
+            }
+          }
+          assertMounted();
+          if (errors.length) {
+            // 某个项目设置失败时，还原本次已经处理的外勤字段。
+            for (const task of changed) {  // task 是需要还原的表单和字段快照。
+              const component = task.form.__vue__;  // 当前表单关联的 Vue 组件。
+              if (!task.form.isConnected || !component || component.model !== task.model) continue;
+              for (const item of task.before) {  // item 是修改前的单个外勤字段记录。
+                if (item.present) component.$set(task.model, item.key, item.value);
+                else if (Object.prototype.hasOwnProperty.call(task.model, item.key)) component.$delete(task.model, item.key);
+              }
+            }
+            throw new Error('以下项目未完成：\n' + errors.join('\n'));
+          }
+          for (const task of changed) applied.delete(task.model);  // task 是已成功设置为无外勤的表单。
+          schedule[day - 1] = { type: 'leave' };
+        } else {
+          schedule[day - 1] = null;
+        }
+        activeSchedule = schedule;
+        refreshProjectControls();
+        saveSchedule(schedule);
+        showStatus(WEEKDAYS[day - 1] + (checked ? ' 已设为请假并记住。' : ' 已取消请假并记住。'));
+      } catch (error) {
+        refreshProjectControls();
+        showStatus('更新请假失败：' + error.message, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // 根据七天安排收集表单，依次处理请假和项目外勤并返回结果。
     async function fill() {
-      const card = getWeekCard();
-      const city = cityInput.value.trim() || '深圳';
-      const cityChanged = syncProjectCity(city);
-      const entries = getProjectEntries(card);
-      const rows = entries.map(entry => entry.row);
+      const card = getWeekCard();  // 当前工时周视图的页面元素。
+      const city = cityInput.value.trim() || '深圳';  // 本次使用的 Base 城市，空值按深圳处理。
+      syncProjectCity(city);
+      const entries = getProjectEntries(card);  // 页面项目行、项目数据及显示编号组成的列表。
+      const rows = entries.map(entry => entry.row);  // 按页面显示顺序排列的项目行。
       showProjects();
 
       if (!rows.length) throw new Error('当前周没有项目或事项，无法填写工时。');
-      const planText = planInput.value.trim();
-      const { schedule, affectedDays, explicitDays } = buildSchedule(rows, planText);
-      if (cityChanged) for (let day = 1; day <= 7; day++) affectedDays.add(day);
+      const schedule = buildSchedule(rows);  // 当前七天的项目与请假安排。
+      const affectedDays = new Set([1, 2, 3, 4, 5, 6, 7]);  // 本次填写需要处理的星期编号。
 
-      const tasks = [];
-      const leaveTasks = [];
-      const errors = [];
-      const cellCache = new Map();
+      const tasks = [];  // 需要填写市内或市外的项目和日期。
+      const leaveTasks = [];  // 需要把外勤类型设为无的请假日期。
+      const errors = [];  // 执行过程中需要向用户展示的错误列表。
+      const cellCache = new Map();  // 按项目编号缓存每一周的七个日期格。
+      // 获取指定项目的一周日期格，并在本次填写中复用。
       function cellsFor(index) {
         if (!cellCache.has(index)) cellCache.set(index, weekCells(rows[index - 1], index));
         return cellCache.get(index);
       }
-      for (const day of affectedDays) {
-        const rule = schedule[day - 1];
+      // 按星期收集项目表单和请假表单，记录页面中无法处理的项目。
+      for (const day of affectedDays) {  // day 是需要处理的星期编号。
+        const rule = schedule[day - 1];  // 某一天的安排，可以是项目、请假或空。
         if (!rule) continue;
         if (rule.type === 'leave') {
           rows.forEach((row, rowIndex) => {
-            const index = rowIndex + 1;
-            const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];
-            const cells = cellsFor(index);
-            const inputs = cells[day - 1].querySelectorAll('form.el-form > .fillInput');
+            const index = rowIndex + 1;  // 当前项目在页面中的编号或数组位置。
+            const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
+            const cells = cellsFor(index);  // 当前项目一周七个日期的页面格子。
+            const inputs = cells[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
             if (!inputs.length) return;
             if (inputs.length !== 1) {
               errors.push(name + '：有多个可填写工时表单。');
               return;
             }
-            const form = inputs[0].parentElement;
+            const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
             try {
-              const model = getFormModel(form);
+              const model = getFormModel(form);  // 页面表单使用的 Vue 工时数据模型。
               if (model.matterType === 0) leaveTasks.push({ form, model, name, day });
             } catch (error) {
               errors.push(name + '：' + error.message);
@@ -552,23 +789,20 @@
           });
           continue;
         }
-        for (const index of rule.projects) {
-          const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];
-          const row = rows[index - 1];
+        for (const index of rule.projects) {  // index 是该星期选择的项目编号。
+          const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
+          const row = rows[index - 1];  // 当前项目在工时页面中的行元素。
           if (!row) {
-            errors.push(name + '：当前页面没有该项目，请填写新的安排。');
+            errors.push(name + '：当前页面没有该项目，请重新点选星期。');
             continue;
           }
-          const inputs = cellsFor(index)[day - 1].querySelectorAll('form.el-form > .fillInput');
-          if (!inputs.length) {
-            if (explicitDays.has(day)) errors.push(name + '：页面没有可填写工时表单。');
-            continue;
-          }
+          const inputs = cellsFor(index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
+          if (!inputs.length) continue;
           if (inputs.length !== 1) {
             errors.push(name + '：有多个可填写工时表单。');
             continue;
           }
-          const form = inputs[0].parentElement;
+          const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
           try {
             tasks.push({ entry: entries[index - 1], form, model: getFormModel(form), name, day });
           } catch (error) {
@@ -577,10 +811,11 @@
         }
       }
 
+      // 清理不再安排的脚本填写，再依次处理请假和项目外勤。
       restoreRemovedTasks(new Set(tasks.map(task => task.model)), affectedDays);
 
-      let leaveCount = 0;
-      for (const task of leaveTasks) {
+      let leaveCount = 0;  // 成功设置为无外勤的请假表单数量。
+      for (const task of leaveTasks) {  // task 是需要设置无外勤的请假表单。
         assertMounted();
         showStatus('正在设置 ' + task.name + ' 的请假外勤类型');
         try {
@@ -591,8 +826,8 @@
         }
       }
 
-      let filled = 0;
-      for (const task of tasks) {
+      let filled = 0;  // 成功填写外勤的项目日期数量。
+      for (const task of tasks) {  // task 是需要填写外勤的项目表单。
         assertMounted();
         showStatus('正在填写 ' + task.name + '（' + (filled + 1) + '/' + tasks.length + '）');
         try {
@@ -609,20 +844,26 @@
       }
       activeSchedule = schedule;
       cityInput.value = city;
+      refreshProjectControls();
       return { filled, leaveCount };
     }
 
+    // 操作执行期间或城市编辑期间禁用相关控件，结束后恢复可填写日期。
     function setBusy(busy) {
       running = busy;
-      actionButtons.forEach(button => { button.disabled = busy; });
+      const editingCity = !cityInput.readOnly;  // Base 城市是否正处于编辑状态。
+      submitButton.disabled = busy || editingCity;
       cityInput.disabled = busy;
-      planInput.disabled = busy;
-      for (const control of projectControls) {
-        control.inside.disabled = busy;
-        control.outside.disabled = busy;
+      cityEdit.disabled = busy;
+      for (const control of projectControls) {  // control 是当前项目的控件集合。
+        if (control.inside) control.inside.disabled = busy || editingCity;
+        if (control.outside) control.outside.disabled = busy || editingCity;
+        for (const day of control.days) day.input.disabled = busy || editingCity || !day.available;  // day 是当前项目的星期控件及可用状态。
       }
+      for (const day of leaveControls) day.input.disabled = busy || editingCity || !day.available;  // day 是请假星期控件及可用状态。
     }
 
+    // Base 城市或项目外勤类型变化后，更新已安排的项目日期。
     async function updateProjectSelections(projectIndex) {
       assertMounted();
       if (running) return;
@@ -632,33 +873,33 @@
       }
       setBusy(true);
       try {
-        const entries = getProjectEntries(getWeekCard());
-        const city = cityInput.value.trim() || '深圳';
-        const errors = [];
-        let updated = 0;
-        for (let day = 1; day <= 7; day++) {
+        const entries = getProjectEntries(getWeekCard());  // 页面项目行、项目数据及显示编号组成的列表。
+        const city = cityInput.value.trim() || '深圳';  // 本次使用的 Base 城市，空值按深圳处理。
+        const errors = [];  // 执行过程中需要向用户展示的错误列表。
+        let updated = 0;  // 成功更新外勤类型的项目日期数量。
+        for (let day = 1; day <= 7; day++) {  // day 是周一至周日对应的编号 1～7。
           assertMounted();
-          const rule = activeSchedule[day - 1];
+          const rule = activeSchedule[day - 1];  // 某一天的安排，可以是项目、请假或空。
           if (!rule || rule.type !== 'work') continue;
-          for (const index of rule.projects) {
+          for (const index of rule.projects) {  // index 是该星期选择的项目编号。
             assertMounted();
             if (projectIndex !== null && index !== projectIndex) continue;
-            const entry = entries[index - 1];
-            const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];
+            const entry = entries[index - 1];  // 当前项目的页面行、项目数据与显示编号。
+            const name = String(index).padStart(2, '0') + ' ' + WEEKDAYS[day - 1];  // 用于提示的项目编号和星期名称。
             if (!entry) {
               errors.push(name + '：当前页面没有该项目。');
               continue;
             }
             if (entry.project.matterType !== 0 || !projectName(entry.row)) continue;
-            const inputs = weekCells(entry.row, index)[day - 1].querySelectorAll('form.el-form > .fillInput');
+            const inputs = weekCells(entry.row, index)[day - 1].querySelectorAll('form.el-form > .fillInput');  // 当前项目当天可填写的表单内容。
             if (!inputs.length) continue;
             if (inputs.length !== 1) {
               errors.push(name + '：有多个可填写工时表单。');
               continue;
             }
-            const form = inputs[0].parentElement;
+            const form = inputs[0].parentElement;  // 当前项目某一天的页面工时表单。
             try {
-              const task = { entry, form, model: getFormModel(form), name, day };
+              const task = { entry, form, model: getFormModel(form), name, day };  // 一次项目和日期对应的填写任务。
               showStatus('正在更新 ' + name + ' 的外勤类型');
               await applyWorkTask(task, city);
               updated += 1;
@@ -680,31 +921,33 @@
       }
     }
 
+    // 监听页面组件的提交成功消息，成功后记忆城市和提交安排。
     function watchSubmitSuccess(component) {
       if (messageHooks.has(component)) return;
-      const original = component.$message;
+      const original = component.$message;  // 挂钩前的页面原始方法。
       if (typeof original !== 'function' || typeof original.success !== 'function') {
         throw new Error('无法监听页面的提交结果。');
       }
-      const message = function (...args) { return original.apply(this, args); };
+      const message = function (...args) { return original.apply(this, args); };  // 转发页面消息并监听提交成功的包装方法。
       Object.assign(message, original);
+      // 提交成功才记忆 Base；提交后较新的星期勾选不能被旧结果覆盖。
       message.success = function (...args) {
-        const result = original.success.apply(original, args);
+        const result = original.success.apply(original, args);  // 页面原成功提示方法的返回结果。
         if (args[0] === '提交成功') {
-          const submission = pendingSubmissions.get(component);
+          const submission = pendingSubmissions.get(component);  // 点击提交时暂存的城市和安排。
           pendingSubmissions.delete(component);
           if (submission) {
-            if (!submission.schedule) {
-              showStatus('提交成功；请先使用“填写”生成安排，才能记忆项目和请假。', true);
-            } else {
-              try {
-                localStorage.setItem(submissionKey, JSON.stringify(submission));
-                savedSubmission = submission;
-                savedCity = submission.city;
-                showStatus('提交成功，已记住项目和请假安排。');
-              } catch (error) {
-                showStatus('提交成功，但保存安排失败：' + error.message, true);
+            try {
+              const submitted = { city: submission.city, schedule: submission.schedule };  // 本次成功提交的城市和安排。
+              localStorage.setItem(submissionKey, JSON.stringify(submitted));
+              if (submission.schedule && localStorage.getItem(scheduleKey) === submission.scheduleAtSubmit) {
+                saveSchedule(submission.schedule, submission.projectCodes);
               }
+              savedSubmission = submitted;
+              savedCity = submission.city;
+              showStatus(submission.schedule ? '提交成功，已记住项目和请假安排。' : '提交成功，已记住 Base 城市。');
+            } catch (error) {
+              showStatus('提交成功，但保存安排失败：' + error.message, true);
             }
           }
           if (disposed && component.$message === message) component.$message = original;
@@ -715,18 +958,21 @@
       messageHooks.set(component, { message, original });
     }
 
+    // 捕获页面提交按钮，保存当次提交时的城市和安排快照。
     function handlePageSubmitClick(event) {
-      const button = event.target.closest('button.calendarFooterButton');
+      const button = event.target.closest('button.calendarFooterButton');  // 工时页面的提交按钮。
       if (!button) return;
       try {
-        const card = getWeekCard();
+        const card = getWeekCard();  // 当前工时周视图的页面元素。
         if (card.parentElement.querySelector('button.calendarFooterButton') !== button) return;
-        const component = card.parentElement.__vue__;
+        const component = card.parentElement.__vue__;  // 当前页面元素关联的 Vue 组件。
         if (!component) throw new Error('找不到页面的提交组件。');
         watchSubmitSuccess(component);
         pendingSubmissions.set(component, {
           city: cityInput.value.trim() || '深圳',
           schedule: activeSchedule ? cloneSchedule(activeSchedule) : null,
+          projectCodes: scheduleProjectCodes ? [...scheduleProjectCodes] : null,
+          scheduleAtSubmit: localStorage.getItem(scheduleKey),
         });
       } catch (error) {
         showStatus('无法记忆本次提交：' + error.message, true);
@@ -734,13 +980,15 @@
     }
     document.addEventListener('click', handlePageSubmitClick, true);
 
+    // 触发工时页面原有的提交按钮。
     function submit() {
-      const card = getWeekCard();
-      const button = card.parentElement.querySelector('button.calendarFooterButton');
+      const card = getWeekCard();  // 当前工时周视图的页面元素。
+      const button = card.parentElement.querySelector('button.calendarFooterButton');  // 工时页面的提交按钮。
       if (!button || button.disabled) throw new Error('页面的提交按钮不可用。');
       button.click();
     }
 
+    // 执行页面打开后的自动填写，或触发工时页面的提交。
     async function run(action) {
       if (running) return;
       setBusy(true);
@@ -749,16 +997,10 @@
           submit();
           showStatus('已触发页面提交，请查看页面的提交结果。');
         } else {
-          const { filled, leaveCount } = await fill();
-          const summary = '填写 ' + filled + ' 项' + (leaveCount ? '，' + leaveCount + ' 项请假日外勤为无' : '');
-          if (action === 'fill-submit') {
-            submit();
-            showStatus('已' + summary + '，已触发页面提交，请查看页面的提交结果。');
-          } else if (action === 'auto') {
-            showStatus('已自动' + summary + '。');
-          } else {
-            showStatus('已' + summary + '。');
-          }
+          const { filled, leaveCount } = await fill();  // filled 是完成的填写项数，leaveCount 是请假项数。
+          const summary = '填写 ' + filled + ' 项' + (leaveCount ? '，' + leaveCount + ' 项请假日外勤为无' : '');  // 展示给用户的本次填写结果。
+          if (scheduleWarning) showStatus(scheduleWarning, true);
+          else showStatus('已自动' + summary + '。');
         }
       } catch (error) {
         showStatus(error.message, true);
@@ -767,6 +1009,7 @@
       }
     }
 
+    // 停止等待页面加载的自动填写观察器。
     function cancelAutoFill() {
       if (autoObserver) {
         autoObserver.disconnect();
@@ -774,12 +1017,23 @@
       }
     }
 
-    for (const input of [cityInput, planInput]) {
-      input.addEventListener('input', cancelAutoFill);
-    }
-    cityInput.addEventListener('change', () => {
+    // 点击“修改”解锁城市；点击“完成”后重新判断全部项目的外勤类型。
+    cityInput.addEventListener('input', cancelAutoFill);
+    cityInput.readOnly = true;
+    cityEdit.addEventListener('click', () => {
+      if (cityInput.readOnly) {
+        cityInput.readOnly = false;
+        cityEdit.textContent = '完成';
+        setBusy(false);
+        cityInput.focus();
+        return;
+      }
+      cityInput.readOnly = true;
+      cityEdit.textContent = '修改';
+      setBusy(false);
       try {
-        if (syncProjectCity(cityInput.value.trim() || '深圳')) {
+        cityInput.value = cityInput.value.trim() || '深圳';
+        if (syncProjectCity(cityInput.value)) {
           refreshProjectControls();
           updateProjectSelections(null);
         }
@@ -787,22 +1041,23 @@
         showStatus('更新 Base 城市失败：' + error.message, true);
       }
     });
-    for (const button of actionButtons) {
-      button.addEventListener('click', () => {
-        cancelAutoFill();
-        run(button.dataset.action);
-      });
-    }
+    // 点击助手的提交按钮时，调用页面原有的提交功能。
+    submitButton.addEventListener('click', () => {
+      cancelAutoFill();
+      run('submit');
+    });
 
+    // 等工时周视图加载完成后，根据已保存安排自动填写。
     function autoFillWhenReady() {
-      const workHour = document.querySelector('.workHour');
-      const card = workHour && workHour.querySelector('.weekCard');
+      const workHour = document.querySelector('.workHour');  // 工时页面的外层容器。
+      const card = workHour && workHour.querySelector('.weekCard');  // 当前工时周视图的页面元素。
       if (!card || card.getClientRects().length === 0) return;
       if (Array.from(workHour.querySelectorAll('.el-loading-mask')).some(mask => mask.getClientRects().length)) return;
       cancelAutoFill();
       run('auto');
     }
 
+    // 等待页面周视图加载，之后按已记忆的安排自动填写。
     autoObserver = new MutationObserver(autoFillWhenReady);
     autoObserver.observe(document.documentElement, {
       childList: true,
@@ -811,11 +1066,12 @@
       subtree: true,
     });
     autoFillWhenReady();
+    // 离开工时页时停止观察、移除事件并清理悬浮界面。
     return () => {
       disposed = true;
       cancelAutoFill();
       document.removeEventListener('click', handlePageSubmitClick, true);
-      for (const [component, hook] of messageHooks) {
+      for (const [component, hook] of messageHooks) {  // component 是页面组件，hook 保存包装方法和原方法。
         if (!pendingSubmissions.has(component) && component.$message === hook.message) {
           component.$message = hook.original;
         }
@@ -825,16 +1081,17 @@
   }
 
   // 站点使用 history 路由；监听站内跳转，仅在工时页挂载助手。
-  const targetPath = '/workTimeFill';
-  let unmountAssistant = null;
+  const targetPath = '/workTimeFill';  // 需要显示工时助手的站内路由。
+  let unmountAssistant = null;  // 当前助手实例的卸载函数。
 
+  // 在进入工时页时挂载助手，离开时卸载助手。
   function updateRoute() {
     if (location.pathname === targetPath) {
       if (!unmountAssistant) {
         try {
           unmountAssistant = mountAssistant();
         } catch (error) {
-          const host = document.getElementById('tzcpa-worktime-helper');
+          const host = document.getElementById('tzcpa-worktime-helper');  // 承载助手界面的宿主元素。
           if (host) host.remove();
           console.error('工时助手加载失败：', error);
         }
@@ -845,10 +1102,10 @@
     }
   }
 
-  for (const method of ['pushState', 'replaceState']) {
-    const original = history[method];
+  for (const method of ['pushState', 'replaceState']) {  // method 是需要监听的 history 路由方法。
+    const original = history[method];  // 挂钩前的页面原始方法。
     history[method] = function (...args) {
-      const result = original.apply(this, args);
+      const result = original.apply(this, args);  // 页面原路由方法的返回结果。
       updateRoute();
       return result;
     };
