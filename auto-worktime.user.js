@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         tzcpa_auto_worktime
 // @namespace    tzcpa.worktime
-// @version      1.7.1
+// @version      1.7.2
 // @author       completely by GPT 6.1 Terra Max
 // @license      MIT
 // @description  auto_fill worktime for tzcpa.com, support project and weekday plan, remember city and project external type, auto fill and submit.
@@ -33,17 +33,17 @@
     const shadow = host.attachShadow({ mode: 'open' });  // 隔离助手样式与页面样式的 Shadow DOM。
     shadow.innerHTML = `
     <style>
-      :host { all: initial; }
+      :host { all: initial; --accent: #C9EC51; }
       * { box-sizing: border-box; }
       .container {
         position: fixed; right: 50px; bottom: 50px; z-index: 2147483647;
-        color: #202631; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
+        color: #242a19; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
       }
       .panel {
         width: min(360px, calc(100vw - 40px)); max-height: calc(100vh - 100px);
         overflow: auto; margin-bottom: 10px; padding: 16px;
-        background: #fff; border: 1px solid #dce2eb; border-radius: 12px;
-        box-shadow: 0 8px 30px rgba(20, 35, 60, .2);
+        background: #fff; border: 1px solid #dce5ca; border-radius: 12px;
+        box-shadow: 0 8px 30px rgba(35, 45, 20, .2);
       }
       [hidden] { display: none !important; }
       h2 { margin: 0 0 12px; font-size: 16px; }
@@ -51,13 +51,13 @@
       .field-row { display: flex; align-items: center; gap: 7px; }
       .field-row input {
         display: block; flex: 1; min-width: 0; height: 34px; padding: 5px 8px;
-        border: 1px solid #c8d1df; border-radius: 5px; background: white;
-        color: #202631; font: inherit;
+        border: 1px solid #cbd7b0; border-radius: 5px; background: white;
+        color: #242a19; font: inherit;
       }
-      .field-row input:focus { border-color: #376de3; outline: 2px solid #d6e3ff; }
-      .field-row input:read-only { background: #edf0f4; color: #687485; }
-      .city-edit { flex: 0 0 auto; padding: 6px 9px; background: #eaf0ff; color: #2453b9; }
-      .projects, .leave-row { background: #f5f7fb; font-size: 12px; overflow-wrap: anywhere; }
+      .field-row input:focus { border-color: var(--accent); outline: 2px solid #e2f5ac; }
+      .field-row input:read-only { background: #edf2e4; color: #68735b; }
+      .city-edit { flex: 0 0 auto; padding: 6px 9px; background: var(--accent); color: #242a19; }
+      .projects, .leave-row { background: #f3f7e8; font-size: 12px; overflow-wrap: anywhere; }
       .projects {
         max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px;
         border-radius: 5px 5px 0 0;
@@ -66,24 +66,25 @@
       .project-title { flex: 1 1 155px; min-width: 0; overflow-wrap: anywhere; }
       .project-options { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; white-space: nowrap; }
       .project-options label { display: inline-flex; align-items: center; gap: 3px; margin: 0; font-weight: normal; }
-      .project-options input { width: 13px; height: 13px; margin: 0; accent-color: #315fd4; }
+      .project-options input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
       .project-days { display: flex; flex: 0 0 100%; gap: 5px; }
       .project-days label { position: relative; margin: 0; font-weight: normal; }
       .project-days input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
       .project-days span {
-        display: block; width: 27px; height: 25px; border: 1px solid #c8d1df;
-        border-radius: 4px; background: #fff; color: #52647a; line-height: 23px;
+        display: block; width: 27px; height: 25px; border: 1px solid #cbd7b0;
+        border-radius: 4px; background: #fff; color: #5c6b4c; line-height: 23px;
         text-align: center; cursor: pointer;
       }
-      .project-days input:checked + span { border-color: #315fd4; background: #315fd4; color: #fff; }
-      .project-days input:indeterminate + span { border-color: #315fd4; background: #dce6ff; color: #2453b9; }
-      .project-days input:focus-visible + span { outline: 2px solid #8eacfa; outline-offset: 2px; }
+      .project-days input:checked + span { border-color: var(--accent); background: var(--accent); color: #242a19; }
+      .project-days input:indeterminate + span { border-color: var(--accent); background: #edf7cd; color: #242a19; }
+      .project-days input:focus-visible + span { outline: 2px solid #a1be40; outline-offset: 2px; }
       .project-days input:disabled + span { opacity: .4; cursor: not-allowed; }
+      .project-days input[data-available="false"] + span { border-color: #cbd7b0; background: #fff; color: #5c6b4c; }
       .project-days .select-all { margin-left: auto; }
       .project-days .select-all span { width: 42px; }
       .leave-row {
         display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
-        padding: 11px 8px; border-top: 1px solid #dce2eb; border-radius: 0 0 5px 5px;
+        padding: 11px 8px; border-top: 1px solid #dce5ca; border-radius: 0 0 5px 5px;
       }
       .actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
       .city-block { flex: 1; min-width: 0; }
@@ -92,12 +93,12 @@
       button {
         border: 0; border-radius: 6px; cursor: pointer; font: inherit;
       }
-      .actions > button { flex: 0 0 auto; height: 34px; padding: 6px 12px; background: #315fd4; color: white; }
-      .toggle { background: #315fd4; color: white; }
+      .actions > button { flex: 0 0 auto; height: 34px; padding: 6px 12px; background: var(--accent); color: #242a19; }
+      .toggle { background: var(--accent); color: #242a19; }
       button:disabled { cursor: wait; opacity: .55; }
-      .status { min-height: 20px; margin-top: 9px; color: #49566a; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .status { min-height: 20px; margin-top: 9px; color: #4f5c43; white-space: pre-wrap; overflow-wrap: anywhere; }
       .status.error { color: #b42318; }
-      .toggle { display: block; margin-left: auto; padding: 9px 16px; box-shadow: 0 4px 16px rgba(20, 35, 60, .25); }
+      .toggle { display: block; margin-left: auto; padding: 9px 16px; box-shadow: 0 4px 16px rgba(35, 45, 20, .25); }
     </style>
     <div class="container">
       <section class="panel" hidden aria-label="工时填报助手">
@@ -415,6 +416,7 @@
             const text = document.createElement('span');  // 当前选择项显示的文字元素。
             const available = selected !== -1 && cell.querySelectorAll('form.el-form > .fillInput').length === 1;  // 当前星期是否存在可操作的工时表单。
             input.type = 'checkbox';
+            input.dataset.available = String(available);
             input.setAttribute('aria-label', (name || '无项目名称') + ' ' + WEEKDAYS[index]);
             input.disabled = running || !cityInput.readOnly || !available;
             input.addEventListener('change', () => {
@@ -449,6 +451,7 @@
           const available = entries.some(entry => entry.project.matterType === 0 &&  // 当前星期是否存在可操作的工时表单。
             weekCells(entry.row)[index].querySelectorAll('form.el-form > .fillInput').length === 1);
           input.type = 'checkbox';
+          input.dataset.available = String(available);
           input.setAttribute('aria-label', '请假 ' + weekday);
           input.disabled = running || !cityInput.readOnly || !available;
           input.addEventListener('change', () => {
